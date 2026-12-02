@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disease Outbreak Dashboard</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+ :root{--bg:#f4f6fa;--card:#fff;--text:#1d2433;--muted:#667085;--border:#e3e7ee}
+ @media (prefers-color-scheme:dark){:root{--bg:#10141c;--card:#1a2030;--text:#e8ecf4;--muted:#93a0b8;--border:#2a3248}}
+ *{box-sizing:border-box} body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--text)}
+ header{padding:20px 28px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+ h1{margin:0;font-size:1.35rem} .sub{color:var(--muted);font-size:.85rem}
+ main{padding:20px 28px;max-width:1300px;margin:auto}
+ .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:18px}
+ .kpi{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px;border-top:4px solid var(--c)}
+ .kpi .n{font-weight:600} .kpi .v{font-size:1.7rem;font-weight:700;margin:4px 0} .kpi .s{color:var(--muted);font-size:.8rem}
+ .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(480px,1fr));gap:16px}
+ .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+ .card h2{font-size:1rem;margin:0 0 10px;display:flex;justify-content:space-between;align-items:center}
+ .box{position:relative;height:300px} .wide{grid-column:1/-1}
+ select{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px}
+ table{width:100%;border-collapse:collapse;font-size:.88rem} th,td{padding:7px 10px;text-align:left;border-bottom:1px solid var(--border)}
+ th{color:var(--muted);font-weight:600} .z{font-weight:700;color:#d92d20}
+ #err{display:none;background:#fef3f2;color:#b42318;border:1px solid #fecdca;border-radius:8px;padding:12px;margin-bottom:16px}
+ @media(max-width:560px){.grid{grid-template-columns:1fr}}
+</style></head><body>
+<header><div><h1>🦠 Disease Outbreak Monitoring &amp; Trend Analysis</h1>
+<div class="sub">Hadoop + Hive results · 2024 · 6 cities · 4 diseases</div></div>
+<div class="sub" id="stamp"></div></header>
+<main>
+<div id="err"></div>
+<div class="kpis" id="kpis"></div>
+<div class="grid">
+ <div class="card wide"><h2>Monthly trend by disease</h2><div class="box"><canvas id="cMonthly"></canvas></div></div>
+ <div class="card wide"><h2>Daily cases &amp; 7-day moving average <select id="selDis"></select></h2><div class="box"><canvas id="cDaily"></canvas></div></div>
+ <div class="card"><h2>Cases by region &amp; disease</h2><div class="box"><canvas id="cRegion"></canvas></div></div>
+ <div class="card"><h2>Hospitalization rate by region (%)</h2><div class="box"><canvas id="cHosp"></canvas></div></div>
+ <div class="card wide"><h2>🚨 Outbreak alerts (cases &gt; mean + 3σ) <span class="sub" id="alertCount"></span></h2>
+  <div style="max-height:340px;overflow:auto"><table id="tAlerts"><thead><tr><th>Date</th><th>Region</th><th>Disease</th><th>Cases</th><th>Z-score</th></tr></thead><tbody></tbody></table></div></div>
+</div></main>
+<script>
+const COL={Dengue:'#e8590c',Malaria:'#2f9e44',Influenza:'#1c7ed6',Cholera:'#ae3ec9'};
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n);
+Chart.defaults.color=css('--muted').trim()||'#667085';
+Chart.defaults.maintainAspectRatio=false;
+
+async function load(name){
+  const dir=await fetch(`data/${name}/`,{cache:'no-store'});
+  if(!dir.ok) throw new Error(name);
+  const files=(await dir.json()).filter(f=>f.type==='file'&&!f.name.startsWith('.')&&!f.name.startsWith('_'));
+  let txt='';
+  for(const f of files){ txt+=await (await fetch(`data/${name}/${f.name}`,{cache:'no-store'})).text()+'\n'; }
+  return txt.split('\n').map(l=>l.trim()).filter(Boolean).map(l=>l.split(','));
+}
+const uniq=a=>[...new Set(a)];
+
+(async()=>{
+ try{
+  const [kpi,monthly,daily,reg,hosp,alerts]=await Promise.all(
+    ['kpi','monthly_trend','daily_ma','region_disease','hospitalization','outbreak_alerts'].map(load));
+  if(!kpi.length) throw new Error('empty');
+  const diseases=kpi.map(r=>r[0]);
+
+  document.getElementById('kpis').innerHTML=kpi.map(r=>`
+   <div class="kpi" style="--c:${COL[r[0]]}"><div class="n">${r[0]}</div>
+   <div class="v">${(+r[1]).toLocaleString()}</div>
+   <div class="s">cases · ${(+r[2]).toLocaleString()} deaths · CFR ${r[3]}%</div></div>`).join('');
+
+  // monthly
+  const months=uniq(monthly.map(r=>r[0]));
+  new Chart('cMonthly',{type:'line',data:{labels:months,datasets:diseases.map(d=>({
+    label:d,borderColor:COL[d],backgroundColor:COL[d],tension:.3,pointRadius:3,
+    data:months.map(m=>{const x=monthly.find(r=>r[0]===m&&r[1]===d);return x?+x[2]:0;})}))},
+    options:{interaction:{mode:'index',intersect:false}}});
+
+  // daily + MA
+  const sel=document.getElementById('selDis');
+  sel.innerHTML=diseases.map(d=>`<option>${d}</option>`).join('');
+  let dailyChart;
+  function drawDaily(){
+    const d=sel.value, rows=daily.filter(r=>r[1]===d);
+    const data={labels:rows.map(r=>r[0]),datasets:[
+      {label:'Daily cases',data:rows.map(r=>+r[2]),borderColor:COL[d]+'66',backgroundColor:COL[d]+'33',pointRadius:0,borderWidth:1,fill:true},
+      {label:'7-day avg',data:rows.map(r=>+r[3]),borderColor:COL[d],pointRadius:0,borderWidth:2.5}]};
+    if(dailyChart){dailyChart.data=data;dailyChart.update();}
+    else dailyChart=new Chart('cDaily',{type:'line',data,options:{interaction:{mode:'index',intersect:false},scales:{x:{ticks:{maxTicksLimit:12}}}}});
+  }
+  sel.onchange=drawDaily; drawDaily();
+
+  // region stacked
+  const regions=uniq(reg.map(r=>r[0]));
+  new Chart('cRegion',{type:'bar',data:{labels:regions,datasets:diseases.map(d=>({label:d,backgroundColor:COL[d],
+    data:regions.map(g=>{const x=reg.find(r=>r[0]===g&&r[1]===d);return x?+x[2]:0;})}))},
+    options:{scales:{x:{stacked:true},y:{stacked:true}}}});
+
+  // hospitalization
+  new Chart('cHosp',{type:'bar',data:{labels:hosp.map(r=>r[0]),datasets:[{label:'Hospitalization %',backgroundColor:'#0ca678',data:hosp.map(r=>+r[3])}]},
+    options:{plugins:{legend:{display:false}}}});
+
+  // alerts
+  document.getElementById('alertCount').textContent=`(${alerts.length} flagged days)`;
+  document.querySelector('#tAlerts tbody').innerHTML=alerts.map(r=>
+    `<tr><td>${r[0]}</td><td>${r[1]}</td><td><span style="color:${COL[r[2]]}">●</span> ${r[2]}</td><td>${r[3]}</td><td class="z">${r[4]}</td></tr>`).join('');
+  document.getElementById('stamp').textContent='Loaded '+new Date().toLocaleString();
+ }catch(e){
+  const el=document.getElementById('err');el.style.display='block';
+  el.innerHTML='⚠️ Could not load results ('+e.message+'). Run the export step first:<br><code>docker exec hive-server hive -f /project/hive/03_export_results.hql</code> then refresh this page.';
+ }
+})();
+</script></body></html>
